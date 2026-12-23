@@ -1,8 +1,7 @@
 # Environment and local secret configuration
 .env
 .env.*
-**/.env
-**/.env.*
+!.env.example
 *.secret
 *.credentials
 **/*credentials*.json
