@@ -1,0 +1,49 @@
+# Environment and local secret configuration
+.env
+.env.*
+**/.env
+**/.env.*
+*.secret
+*.credentials
+**/*credentials*.json
+**/*credential*.json
+**/*service-account*.json
+**/*firebase*.json
+**/*api-token*
+**/*access-token*
+**/*refresh-token*
+**/*client-secret*
+**/*private-key*
+
+# Private keys, token files, and encrypted provider state
+*.pem
+*.key
+*.p12
+*.pfx
+*.enc
+**/.private/
+**/provider-tokens*
+
+# Dependencies, builds, virtual environments, and caches
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+build/
+**/build/
+venv/
+**/venv/
+.venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+**/.pytest_cache/
+.mypy_cache/
+**/.mypy_cache/
+.ruff_cache/
+**/.ruff_cache/
+
+# Local runtime and diagnostic logs
+*.log
