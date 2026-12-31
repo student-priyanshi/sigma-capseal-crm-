@@ -12,7 +12,15 @@ const META_GRAPH_API_VERSION = import.meta.env.VITE_META_GRAPH_API_VERSION || "v
 const META_COEXISTENCE_ENABLED = import.meta.env.VITE_META_COEXISTENCE_ENABLED === "true";
 const META_READY = Boolean(META_APP_ID && META_CONFIG_ID);
 
-function ConnectionStatus({ title, connected, description, icon: Icon, connectLabel, connectedLabel = "Connected", onConnect, onDisconnect, busy, disabled = false }) {
+function displayDate(value) {
+  const parsed = value ? new Date(value) : null;
+  return parsed && !Number.isNaN(parsed.getTime()) ? parsed.toLocaleString() : "Not yet received";
+}
+
+function ConnectionStatus({ title, connected, description, icon: Icon, connectLabel, connectedLabel = "Connected", status, onConnect, onDisconnect, busy, disabled = false }) {
+  const statusText = connected ? connectedLabel
+    : busy ? "Connecting"
+      : status === "REAUTHORIZATION_REQUIRED" ? "Reauthorization Required" : "Not Connected";
   return (
     <section className="card p-5 sm:p-6">
       <div className="flex items-start gap-3">
@@ -26,7 +34,7 @@ function ConnectionStatus({ title, connected, description, icon: Icon, connectLa
               connected ? "bg-teal-50 text-teal-800 ring-1 ring-teal-200" : "bg-slate-100 text-slate-600 ring-1 ring-slate-200"
             }`}>
               {connected ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-              {connected ? connectedLabel : "Not Connected"}
+              {statusText}
             </span>
           </div>
           <p className="mt-2 text-sm leading-6 text-slate-600">{description}</p>
@@ -51,11 +59,14 @@ export default function Profile() {
   const [connectingGmail, setConnectingGmail] = useState(false);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [connectingWhatsApp, setConnectingWhatsApp] = useState(false);
+  const [whatsappSignupReady, setWhatsAppSignupReady] = useState(false);
   const [emailForm, setEmailForm] = useState({ to: "", subject: "", body: "" });
   const [loadError, setLoadError] = useState("");
   const whatsappCodeRef = useRef("");
   const whatsappSignupRef = useRef(null);
   const whatsappFinalizingRef = useRef(false);
+  const whatsappRegistrationPinRef = useRef("");
+  const whatsappSignupStateRef = useRef("");
   const finishWhatsAppRef = useRef(null);
 
   async function loadProfile() {
@@ -100,6 +111,19 @@ export default function Profile() {
   useEffect(() => {
     if (!META_READY) return undefined;
 
+    async function refreshWhatsAppSignupState() {
+      whatsappSignupStateRef.current = "";
+      setWhatsAppSignupReady(false);
+      try {
+        const { data } = await api.post("/integrations/whatsapp/embedded-signup/init/");
+        whatsappSignupStateRef.current = data.state || "";
+        setWhatsAppSignupReady(Boolean(data.state));
+      } catch {
+        setWhatsAppSignupReady(false);
+      }
+    }
+    refreshWhatsAppSignupState();
+
     const initializeFacebook = () => {
       if (!window.FB) return;
       window.FB.init({ appId: META_APP_ID, autoLogAppEvents: true, xfbml: false, version: META_GRAPH_API_VERSION });
@@ -125,7 +149,10 @@ export default function Profile() {
           code: whatsappCodeRef.current,
           waba_id: whatsappSignupRef.current.waba_id,
           phone_number_id: whatsappSignupRef.current.phone_number_id,
+          business_portfolio_id: whatsappSignupRef.current.business_portfolio_id,
           coexistence_requested: whatsappSignupRef.current.coexistence_requested,
+          registration_pin: whatsappRegistrationPinRef.current,
+          state: whatsappSignupStateRef.current,
         });
         const { data } = await api.get("/profile/");
         setProfile(data);
@@ -136,8 +163,10 @@ export default function Profile() {
       } finally {
         whatsappCodeRef.current = "";
         whatsappSignupRef.current = null;
+        whatsappRegistrationPinRef.current = "";
         whatsappFinalizingRef.current = false;
         setConnectingWhatsApp(false);
+        refreshWhatsAppSignupState();
       }
     };
 
@@ -166,26 +195,33 @@ export default function Profile() {
         reportSignupSession(payload).then(() => {
           if (wabaId && phoneNumberId) {
             whatsappSignupRef.current = { waba_id: wabaId, phone_number_id: phoneNumberId,
+              business_portfolio_id: String(payload.data?.business_id || ""),
               coexistence_requested: payload.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING" };
             finishWhatsAppRef.current?.();
           }
         }).catch(() => {
           whatsappCodeRef.current = "";
           whatsappSignupRef.current = null;
+          whatsappRegistrationPinRef.current = "";
           setConnectingWhatsApp(false);
+          refreshWhatsAppSignupState();
           toast("Meta signup session could not be recorded by the CRM. Please retry the connection.", "error");
         });
       } else if (payload.event === "CANCEL") {
         reportSignupSession(payload).catch(() => {});
         whatsappCodeRef.current = "";
         whatsappSignupRef.current = null;
+        whatsappRegistrationPinRef.current = "";
         setConnectingWhatsApp(false);
+        refreshWhatsAppSignupState();
         toast("WhatsApp onboarding was cancelled.", "error");
       } else if (payload.event === "ERROR") {
         reportSignupSession(payload).catch(() => {});
         whatsappCodeRef.current = "";
         whatsappSignupRef.current = null;
+        whatsappRegistrationPinRef.current = "";
         setConnectingWhatsApp(false);
+        refreshWhatsAppSignupState();
         toast("Meta could not complete WhatsApp onboarding. Please check the Meta app setup.", "error");
       }
     }
@@ -194,6 +230,7 @@ export default function Profile() {
     return () => {
       window.removeEventListener("message", onMetaMessage);
       finishWhatsAppRef.current = null;
+      whatsappSignupStateRef.current = "";
     };
   }, [toast]);
 
@@ -250,6 +287,17 @@ export default function Profile() {
       toast("Configure Meta App ID and Embedded Signup Configuration ID on the frontend, and use an HTTPS origin.", "error");
       return;
     }
+    if (!whatsappSignupStateRef.current) {
+      toast("WhatsApp signup security state is still being prepared. Try again in a moment.", "error");
+      return;
+    }
+    const pin = window.prompt("Choose a six-digit WhatsApp Cloud API registration PIN. Keep it private; Meta may ask for it again later.");
+    if (pin === null) return;
+    if (!/^[0-9]{6}$/.test(pin.trim())) {
+      toast("Enter exactly six digits for the WhatsApp registration PIN.", "error");
+      return;
+    }
+    whatsappRegistrationPinRef.current = pin.trim();
     whatsappCodeRef.current = "";
     whatsappSignupRef.current = null;
     whatsappFinalizingRef.current = false;
@@ -261,6 +309,7 @@ export default function Profile() {
     window.FB.login((response) => {
       const code = response?.authResponse?.code;
       if (!code) {
+        whatsappRegistrationPinRef.current = "";
         setConnectingWhatsApp(false);
         toast("Meta did not return an authorization code. Complete the Embedded Signup flow and try again.", "error");
         return;
@@ -366,18 +415,19 @@ export default function Profile() {
         <ConnectionStatus
           title="WhatsApp Connection"
           connected={profile.whatsapp_connected}
+          status={profile.whatsapp_connection_status}
           connectedLabel="WhatsApp Connected"
           description={profile.whatsapp_connected
-            ? `WhatsApp Business onboarding is connected${profile.whatsapp_phone_number ? ` as ${profile.whatsapp_phone_number}` : ""}.`
+            ? `WhatsApp Business onboarding is connected${profile.whatsapp_phone_number ? ` as ${profile.whatsapp_phone_number}` : ""}. Connected ${displayDate(profile.whatsapp_connected_at)}. Last webhook activity: ${displayDate(profile.whatsapp_last_webhook_activity)}.`
             : META_READY
               ? "Complete Meta WhatsApp Business onboarding to connect. Entering a phone number alone does not connect WhatsApp."
               : "Meta Embedded Signup is not configured yet. Set the Meta App ID and Configuration ID, and use an HTTPS origin. A contact number alone does not connect WhatsApp."}
           icon={Phone}
-          connectLabel="Connect My WhatsApp"
+          connectLabel={profile.whatsapp_connection_status === "REAUTHORIZATION_REQUIRED" ? "Reconnect WhatsApp" : "Connect My WhatsApp"}
           onConnect={connectWhatsApp}
           onDisconnect={() => disconnectProvider("whatsapp")}
           busy={connectingWhatsApp}
-          disabled={!META_READY}
+          disabled={!META_READY || !whatsappSignupReady}
         />
       </div>
 

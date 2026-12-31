@@ -198,7 +198,13 @@ export default function Login() {
         />
 
         <div className="relative z-10">
-          <Brand light />
+          <div className="h-32 w-64 overflow-hidden rounded-xl bg-white shadow-xs ring-1 ring-white/20 sm:h-36 sm:w-72">
+            <img
+              src="/sigma-capseal-logo.jpg"
+              alt="Sigma CapSeal — Induction Cap Sealing Solutions"
+              className="h-full w-full object-cover object-center"
+            />
+          </div>
         </div>
 
         <div className="relative z-10 my-auto max-w-md py-8">

@@ -2,16 +2,11 @@ export default function Brand({ light = false, compact = false }) {
   return (
     <div className="flex items-center gap-3">
       <div
-        className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl shadow-xs ${
-          light
-            ? "bg-gradient-to-br from-teal-500 to-teal-700 text-white ring-1 ring-white/20"
-            : "bg-gradient-to-br from-navy-900 to-navy-700 text-white ring-1 ring-navy-900/10"
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white p-1 shadow-xs ring-1 ${
+          light ? "ring-white/25" : "ring-navy-900/10"
         }`}
       >
-        <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <path d="M12 2.5 4.5 6v6.2c0 4.5 3.2 8.5 7.5 9.3 4.3-.8 7.5-4.8 7.5-9.3V6L12 2.5Z" strokeLinejoin="round" />
-          <path d="m8.8 12.1 2.1 2.1 4.4-4.5" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <img src="/sigma-capseal-mark.png" alt="" className="h-full w-full rounded-lg object-contain" />
       </div>
       {!compact && (
         <div className="min-w-0">

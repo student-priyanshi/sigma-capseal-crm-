@@ -25,13 +25,28 @@ def public(user):
 def profile_public(user):
     gmail = _provider_data(user, "Gmail Connected", "gmail")
     whatsapp = _provider_data(user, "WhatsApp Connected", "whatsapp")
+    whatsapp_state = "NOT_CONNECTED"
+    whatsapp_raw = None
+    if user.get("WhatsApp Connected", "").upper() == "TRUE":
+        try:
+            whatsapp_raw = token_store.get(user["User ID"], "whatsapp")
+        except SecureStoreError:
+            whatsapp_raw = None
+        if whatsapp_raw:
+            whatsapp_state = ("REAUTHORIZATION_REQUIRED"
+                              if whatsapp_raw.get("expires_at") and whatsapp_raw["expires_at"] <= int(time.time())
+                              else "CONNECTED")
     return {"id": user["User ID"], "name": user["Name"], "login_email": user["Email"],
             "contact_email": user.get("Contact Email", ""),
             "contact_number": user.get("Contact Number", ""),
             "gmail_account_email": gmail.get("account_email") if gmail else None,
             "gmail_connected": _connection_is_live(user, "Gmail Connected", "gmail"),
             "whatsapp_connected": bool(whatsapp),
-            "whatsapp_phone_number": whatsapp.get("phone_number") if whatsapp else None}
+            "whatsapp_connection_status": whatsapp_state,
+            "whatsapp_phone_number": (whatsapp or whatsapp_raw or {}).get("phone_number"),
+            "whatsapp_connected_at": (whatsapp or whatsapp_raw or {}).get("connected_at"),
+            "whatsapp_last_webhook_activity": (whatsapp or whatsapp_raw or {}).get("last_webhook_activity"),
+            "whatsapp_coexistence": bool((whatsapp or whatsapp_raw or {}).get("coexistence"))}
 
 
 def _connection_is_live(user, sheet_column, provider):

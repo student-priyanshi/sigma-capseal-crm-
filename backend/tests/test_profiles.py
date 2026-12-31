@@ -267,6 +267,73 @@ class ProfileApiTest(SimpleTestCase):
         self.assertEqual(saved.status_code, 200)
         self.assertFalse(saved.json()["whatsapp_connected"])
 
+    def test_whatsapp_embedded_signup_requires_a_six_digit_registration_pin(self):
+        with patch.dict(os.environ, {"META_APP_ID": "meta-app", "META_APP_SECRET": "meta-secret"}), \
+             patch("integrations.whatsapp.views._graph_request") as graph_request:
+            response = self.request("post", "/api/integrations/whatsapp/connect/", "sales-token", {
+                "code": "one-time-code", "waba_id": "123456789", "phone_number_id": "1234567890",
+            })
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("six-digit", response.json()["detail"])
+        graph_request.assert_not_called()
+
+    def test_whatsapp_connection_metadata_rejects_a_number_owned_by_another_employee(self):
+        from types import SimpleNamespace
+        from rest_framework.exceptions import ValidationError
+        from integrations.whatsapp.views import _save_connection_metadata
+        self.repo.insert("WhatsAppConnections", {
+            "Firebase UID": "uid-admin", "Employee ID": self.admin["User ID"],
+            "Employee Name": "Morgan Admin", "Phone Number": "+1 555 0100",
+            "Phone Number ID": "1234567890", "WABA ID": "123456789",
+            "Connection Status": "CONNECTED",
+        })
+        employee = SimpleNamespace(id=self.salesperson["User ID"], firebase_uid="uid-sales", name="Asha Patel")
+        with self.assertRaises(ValidationError):
+            _save_connection_metadata(employee, {
+                "phone_number": "+1 555 0100", "phone_number_id": "1234567890",
+                "waba_id": "123456789", "connected_at": "now",
+            })
+
+    def test_whatsapp_connection_list_is_admin_only_and_contains_no_credentials(self):
+        self.repo.insert("WhatsAppConnections", {
+            "Firebase UID": "uid-sales", "Employee ID": self.salesperson["User ID"],
+            "Employee Name": "Asha Patel", "Phone Number": "+1 555 0100",
+            "Phone Number ID": "1234567890", "WABA ID": "123456789",
+            "Connection Status": "CONNECTED", "Connected At": "2026-01-01T00:00:00+00:00",
+        })
+        admin_response = self.request("get", "/api/integrations/whatsapp/connections/", "admin-token")
+        self.assertEqual(admin_response.status_code, 200)
+        self.assertEqual(admin_response.json()[0]["employee_id"], self.salesperson["User ID"])
+        self.assertNotIn("access_token", admin_response.content.decode())
+        salesperson_response = self.request("get", "/api/integrations/whatsapp/connections/", "sales-token")
+        self.assertEqual(salesperson_response.status_code, 403)
+
+    def test_whatsapp_disconnect_revokes_meta_token_before_removing_local_connection(self):
+        from integrations.secure_store import token_store
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            "OAUTH_TOKEN_ENCRYPTION_KEY": Fernet.generate_key().decode("ascii"),
+            "OAUTH_TOKEN_STORE_FILE": str(Path(directory) / "tokens.enc"),
+            "META_APP_ID": "meta-app", "META_APP_SECRET": "meta-secret",
+        }), patch("integrations.whatsapp.views._graph_request", return_value={"success": True}) as graph_request:
+            token_store.put(self.salesperson["User ID"], "whatsapp", {
+                "access_token": "private-token", "phone_number_id": "1234567890",
+                "waba_id": "123456789", "phone_number": "+1 555 0100",
+            })
+            self.repo.update("Users", self.salesperson["User ID"], {"WhatsApp Connected": "TRUE"})
+            connection = self.repo.insert("WhatsAppConnections", {
+                "Firebase UID": "uid-sales", "Employee ID": self.salesperson["User ID"],
+                "Employee Name": "Asha Patel", "Phone Number": "+1 555 0100",
+                "Phone Number ID": "1234567890", "WABA ID": "123456789",
+                "Connection Status": "CONNECTED",
+            })
+            response = self.request("post", "/api/integrations/whatsapp/disconnect/", "sales-token", {})
+            self.assertEqual(response.status_code, 200)
+            self.assertIsNone(token_store.get(self.salesperson["User ID"], "whatsapp"))
+            graph_request.assert_called_once()
+            self.assertEqual(graph_request.call_args.kwargs["method"], "DELETE")
+            self.assertEqual(self.repo.find("WhatsAppConnections")[0]["Connection Status"], "DISCONNECTED")
+            self.assertEqual(self.repo.find("Users", **{"User ID": self.salesperson["User ID"]})[0]["WhatsApp Connected"], "FALSE")
+
     def test_legacy_whatsapp_sheet_messages_are_not_replayed_by_crm_history_api(self):
         lead = self.repo.insert("Leads", {"Company Name": "Casey Co", "Phone": "15551234567",
                                            "Assigned Salesperson": self.salesperson["User ID"]})
@@ -290,6 +357,7 @@ class ProfileApiTest(SimpleTestCase):
                        "verified_name": "Sigma CapSeal", "is_on_biz_app": False,
                        "platform_type": "CLOUD_API"}]},
             {"success": True},
+            {"success": True},
         ]
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
             "OAUTH_TOKEN_ENCRYPTION_KEY": Fernet.generate_key().decode("ascii"),
@@ -298,8 +366,12 @@ class ProfileApiTest(SimpleTestCase):
             "META_APP_SECRET": "meta-server-secret",
             "META_GRAPH_API_VERSION": "v26.0",
         }), patch("integrations.whatsapp.views._graph_request", side_effect=responses) as graph_request:
+            from integrations.secure_store import token_store
+            signup_state = "A" * 43
+            token_store.save_state(self.salesperson["User ID"], "whatsapp_embedded_signup", signup_state)
             response = self.request("post", "/api/integrations/whatsapp/connect/", "sales-token", {
                 "code": "one-time-code", "waba_id": "123456789", "phone_number_id": "1234567890",
+                "registration_pin": "260481", "state": signup_state,
             })
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.json()["connected"])
@@ -309,7 +381,17 @@ class ProfileApiTest(SimpleTestCase):
             self.assertEqual(status.json()["whatsapp_phone_number"], "+1 555 0100")
             row = self.repo.find("Users", **{"User ID": self.salesperson["User ID"]})[0]
             self.assertEqual(row["WhatsApp Connected"], "TRUE")
-        self.assertEqual(graph_request.call_count, 4)
+            connections = self.repo.find("WhatsAppConnections")
+            self.assertEqual(len(connections), 1)
+            self.assertEqual(connections[0]["Firebase UID"], "uid-sales")
+            self.assertEqual(connections[0]["Employee ID"], self.salesperson["User ID"])
+            self.assertEqual(connections[0]["Connection Status"], "CONNECTED")
+            self.assertNotIn("access_token", connections[0])
+            self.assertNotIn("registration_pin", connections[0])
+            registration = graph_request.call_args_list[3]
+            self.assertEqual(registration.args[1], "1234567890/register")
+            self.assertEqual(registration.kwargs["data"]["pin"], "260481")
+        self.assertEqual(graph_request.call_count, 5)
 
     def test_whatsapp_coexistence_requires_meta_confirmation_and_preserves_existing_connection(self):
         from integrations.secure_store import token_store
@@ -322,17 +404,18 @@ class ProfileApiTest(SimpleTestCase):
                        "verified_name": "Sigma", "is_on_biz_app": False, "platform_type": "CLOUD_API"}]},
         ]
         previous = {"access_token": "old-encrypted-value", "waba_id": "old-waba",
-                    "phone_number_id": "old-number"}
+                    "phone_number_id": "1234567890"}
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
             "OAUTH_TOKEN_ENCRYPTION_KEY": Fernet.generate_key().decode("ascii"),
             "OAUTH_TOKEN_STORE_FILE": str(Path(directory) / "tokens.enc"),
             "META_APP_ID": "meta-app-id", "META_APP_SECRET": "meta-server-secret",
             "META_GRAPH_API_VERSION": "v27.0",
         }), patch("integrations.whatsapp.views._graph_request", side_effect=responses):
+            token_store.save_state(self.salesperson["User ID"], "whatsapp_embedded_signup", "B" * 43)
             token_store.put(self.salesperson["User ID"], "whatsapp", previous)
             response = self.request("post", "/api/integrations/whatsapp/connect/", "sales-token", {
                 "code": "one-time-code", "waba_id": "123456789", "phone_number_id": "1234567890",
-                "coexistence_requested": True,
+                "coexistence_requested": True, "registration_pin": "260481", "state": "B" * 43,
             })
             self.assertEqual(response.status_code, 400)
             self.assertEqual(token_store.get(self.salesperson["User ID"], "whatsapp"), previous)
