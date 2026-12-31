@@ -1,4 +1,5 @@
 import logging
+import json
 import os
 import threading
 import time
@@ -41,10 +42,42 @@ class AuthServiceUnavailable(APIException):
 
 def _ensure_firebase_app():
     with _app_lock:
-        if not firebase_admin._apps:
-            key_file = os.getenv("FIREBASE_SERVICE_ACCOUNT_FILE", "firebase-key.json")
-            path = Path(settings.BASE_DIR) / key_file
-            firebase_admin.initialize_app(credentials.Certificate(str(path)))
+        try:
+            if not firebase_admin._apps:
+                service_json = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+                if service_json:
+                    certificate_data = json.loads(service_json)
+                    certificate = credentials.Certificate(certificate_data)
+                else:
+                    key_file = os.getenv("FIREBASE_SERVICE_ACCOUNT_FILE", "firebase-key.json").strip()
+                    if not key_file:
+                        raise ValueError("Firebase service account configuration is missing.")
+                    path = Path(key_file)
+                    if not path.is_absolute():
+                        path = Path(settings.BASE_DIR) / path
+                    if not path.is_file():
+                        raise FileNotFoundError("Firebase service account file is missing.")
+                    certificate = credentials.Certificate(str(path))
+
+                expected_project = os.getenv("FIREBASE_PROJECT_ID", "").strip()
+                actual_project = getattr(certificate, "project_id", None)
+                if expected_project and actual_project != expected_project:
+                    raise ValueError("Firebase service account project does not match FIREBASE_PROJECT_ID.")
+                firebase_admin.initialize_app(certificate)
+            elif os.getenv("FIREBASE_PROJECT_ID", "").strip():
+                actual_project = firebase_admin.get_app().project_id
+                if actual_project != os.getenv("FIREBASE_PROJECT_ID", "").strip():
+                    raise ValueError("Initialized Firebase project does not match FIREBASE_PROJECT_ID.")
+        except AuthServiceUnavailable:
+            raise
+        except Exception as error:
+            # Do not log credential contents or exception text: malformed key errors can
+            # contain sensitive material. The exception class is enough to guide operators.
+            logger.error("Firebase Admin initialization failed; error_type=%s. Check the Render secret file or JSON secret configuration.",
+                         type(error).__name__)
+            raise AuthServiceUnavailable(
+                "Firebase Admin service-account configuration is missing or invalid. Contact the administrator."
+            ) from error
 
 
 def _get_google_utc_now():

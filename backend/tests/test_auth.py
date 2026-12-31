@@ -6,7 +6,7 @@ from django.test import SimpleTestCase
 from firebase_admin import auth as firebase_auth
 
 from authentication.auth import verify_token
-from integrations.google_sheets.repository import SheetRepository
+from integrations.google_sheets.repository import SheetRepository, SheetsError
 
 from .test_sheets import FakeSheets
 
@@ -141,6 +141,22 @@ class AuthFlowTest(SimpleTestCase):
             side_effect=firebase_auth.CertificateFetchError("Network timeout", None),
         ):
             res = self.client.get("/api/auth/me/", headers={"Authorization": "Bearer any"})
+        self.assertEqual(res.status_code, 503)
+
+    def test_missing_firebase_configuration_returns_safe_503(self):
+        with patch("authentication.auth.firebase_admin._apps", {}), \
+             patch.dict(os.environ, {"FIREBASE_SERVICE_ACCOUNT_JSON": "",
+                                     "FIREBASE_SERVICE_ACCOUNT_FILE": "missing-firebase-key.json"}):
+            res = self.client.get("/api/auth/me/", headers={"Authorization": "Bearer valid-shaped-token"})
+        self.assertEqual(res.status_code, 503)
+        self.assertIn("service-account configuration is missing or invalid", res.json()["detail"])
+        self.assertNotIn("missing-firebase-key.json", res.json()["detail"])
+
+    def test_google_sheets_unavailable_returns_503_for_authenticated_request(self):
+        with patch("authentication.auth.verify_token", return_value={
+            "uid": "uid-admin", "email": "admin@x.com", "email_verified": True,
+        }), patch("integrations.google_sheets.client.get_repository", side_effect=SheetsError("Google Sheets unavailable.")):
+            res = self.client.get("/api/auth/me/", headers={"Authorization": "Bearer valid"})
         self.assertEqual(res.status_code, 503)
 
     def test_admin_and_salesperson_me_and_role_isolation(self):

@@ -1,14 +1,17 @@
 import threading
 import time
 import uuid
+import logging
 from datetime import datetime, timedelta, timezone
 
+from google.auth.exceptions import GoogleAuthError
 from googleapiclient.errors import HttpError
 
 from .schema import ID_PREFIX, TABS
 
 IST = timezone(timedelta(hours=5, minutes=30))
 RETRIES = 5  # the Google library waits longer after each try
+logger = logging.getLogger(__name__)
 
 
 class SheetsError(Exception):
@@ -69,6 +72,9 @@ class SheetRepository:
                      429: "Google Sheets limit reached. Wait one minute."}
             status = error.resp.status
             raise SheetsError(f"Google Sheets error {status}. {hints.get(status, '')}") from error
+        except (GoogleAuthError, OSError, TimeoutError) as error:
+            logger.warning("Google Sheets request failed; error_type=%s.", type(error).__name__)
+            raise SheetsError("Google Sheets is temporarily unavailable. Please try again.") from error
 
     def _values(self, tab, fresh=False):
         cached = self.cache.get(tab)
