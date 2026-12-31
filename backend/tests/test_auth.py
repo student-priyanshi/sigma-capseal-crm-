@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 from django.test import SimpleTestCase
 from firebase_admin import auth as firebase_auth
 
-from authentication.auth import verify_token
+from authentication.auth import AuthServiceUnavailable, _ensure_firebase_app, verify_token
 from integrations.google_sheets.repository import SheetRepository, SheetsError
 
 from .test_sheets import FakeSheets
@@ -21,6 +21,60 @@ class AuthFlowTest(SimpleTestCase):
         ):
             p.start()
             self.addCleanup(p.stop)
+
+    def test_firebase_initializes_from_environment_json(self):
+        app_registry = {}
+        cert = MagicMock(project_id="sigma-crm-login")
+
+        def initialize(certificate):
+            app_registry["[DEFAULT]"] = MagicMock(project_id=certificate.project_id)
+
+        with patch("authentication.auth.firebase_admin._apps", app_registry), \
+             patch.dict(os.environ, {
+                 "FIREBASE_SERVICE_ACCOUNT_JSON": '{"project_id":"sigma-crm-login"}',
+                 "FIREBASE_SERVICE_ACCOUNT_FILE": "missing-firebase-key.json",
+                 "FIREBASE_PROJECT_ID": "sigma-crm-login",
+             }), \
+             patch("authentication.auth.credentials.Certificate", return_value=cert) as certificate, \
+             patch("authentication.auth.firebase_admin.initialize_app", side_effect=initialize) as initialize_app:
+            _ensure_firebase_app()
+
+        certificate.assert_called_once_with({"project_id": "sigma-crm-login"})
+        initialize_app.assert_called_once_with(cert)
+
+    def test_firebase_local_file_fallback_is_preserved(self):
+        app_registry = {}
+        cert = MagicMock(project_id="sigma-crm-login")
+        with patch("authentication.auth.firebase_admin._apps", app_registry), \
+             patch.dict(os.environ, {
+                 "FIREBASE_SERVICE_ACCOUNT_JSON": "",
+                 "FIREBASE_SERVICE_ACCOUNT_FILE": "firebase-key.json",
+                 "FIREBASE_PROJECT_ID": "sigma-crm-login",
+             }), \
+             patch("authentication.auth.Path.is_file", return_value=True), \
+             patch("authentication.auth.credentials.Certificate", return_value=cert) as certificate, \
+             patch("authentication.auth.firebase_admin.initialize_app") as initialize_app:
+            _ensure_firebase_app()
+
+        self.assertTrue(str(certificate.call_args.args[0]).endswith("firebase-key.json"))
+        initialize_app.assert_called_once_with(cert)
+
+    def test_invalid_firebase_json_returns_safe_configuration_error(self):
+        with patch("authentication.auth.firebase_admin._apps", {}), \
+             patch.dict(os.environ, {"FIREBASE_SERVICE_ACCOUNT_JSON": "{invalid-json"}):
+            with self.assertRaises(AuthServiceUnavailable):
+                _ensure_firebase_app()
+
+    def test_repeated_firebase_initialization_reuses_existing_app(self):
+        app = MagicMock(project_id="sigma-crm-login")
+        app_registry = {"[DEFAULT]": app}
+        with patch("authentication.auth.firebase_admin._apps", app_registry), \
+             patch.dict(os.environ, {"FIREBASE_PROJECT_ID": "sigma-crm-login"}), \
+             patch("authentication.auth.firebase_admin.get_app", return_value=app), \
+             patch("authentication.auth.firebase_admin.initialize_app") as initialize_app:
+            _ensure_firebase_app()
+            _ensure_firebase_app()
+        initialize_app.assert_not_called()
 
     def test_verify_token_uses_clock_skew_tolerance(self):
         with patch("authentication.auth.firebase_admin._apps", [object()]), \
